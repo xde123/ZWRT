@@ -57,7 +57,7 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: 7 生成 .config（只编 SG350H）
+      - name: 7 生成 .config（只编 SG350H，只加中文语言包）
         run: |
           printf '%s\n' \
             'CONFIG_TARGET_zte=y' \
@@ -93,26 +93,11 @@ jobs:
           mkdir -p out
           cp -v bin/targets/zte/zx279133/* out/
 
-      - name: 10b 额外编插件包（不进固件，只产出可离线安装的包）
-        continue-on-error: true
-        run: |
-          mkdir -p out/pkgs
-          for p in package/fxfall/luci-app-prism package/fxfall/luci-app-flowproxy \
-                   package/network/services/dae package/network/services/mcfast \
-                   package/zte/luci-app-zte-iptv package/utils/luci-app-lxc \
-                   package/utils/luci-app-fwupdate package/utils/luci-theme-aerowrt; do
-            echo "==> $p"
-            make -j"$(nproc)" "$p/compile" V=s > /tmp/pkg.log 2>&1 \
-              || { echo "::warning::$p 编译失败，跳过"; tail -n 25 /tmp/pkg.log; }
-          done
-          find bin/packages -type f \( -name '*.apk' -o -name '*.ipk' \) -exec cp -v {} out/pkgs/ \;
-          ls -lh out/pkgs | head -60
-
       - name: 11 上传 artifact
         uses: actions/upload-artifact@v4
         with:
           name: SG350H-${{ github.run_number }}
-          path: out/**
+          path: out/*
           if-no-files-found: error
           retention-days: 15
           compression-level: 0
