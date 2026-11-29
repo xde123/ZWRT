@@ -95,7 +95,9 @@ jobs:
         run: |
           ls -lh bin/targets/zte/zx279133/
           mkdir -p out
-          cp -v bin/targets/zte/zx279133/* out/
+          find bin/targets/zte/zx279133 -maxdepth 1 -type f -exec cp -v {} out/ \;
+          echo "--- 已收集到 out/ ---"
+          ls -lh out/
 
       - name: 11 上传 artifact
         uses: actions/upload-artifact@v4
