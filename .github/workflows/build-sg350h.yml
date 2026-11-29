@@ -1,5 +1,6 @@
 name: Build SG350H
 
+# 放到 fork 仓库的 .github/workflows/build-sg350h.yml
 on:
   workflow_dispatch:
   push:
@@ -63,10 +64,18 @@ jobs:
             'CONFIG_TARGET_zte_zx279133=y' \
             'CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y' \
             'CONFIG_TARGET_ROOTFS_INITRAMFS=y' \
+            'CONFIG_PACKAGE_luci-i18n-base-zh-cn=y' \
+            'CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y' \
+            'CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y' \
             'CONFIG_CCACHE=y' > .config
           make defconfig
           grep -q '^CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y' .config \
             || { echo "::error::机型配置未生效"; exit 1; }
+          # 语言包写错名字会被 defconfig 静默丢掉，这里逐个核对
+          for p in luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn; do
+            grep -q "^CONFIG_PACKAGE_${p}=y" .config \
+              || { echo "::error::语言包未生效：$p"; exit 1; }
+          done
 
       - name: 8 下载源码包
         run: |
@@ -78,17 +87,32 @@ jobs:
           set -o pipefail
           make -j"$(nproc)" || { echo "::warning::并行失败，回退单线程"; make -j1 V=s 2>&1 | tail -n 300; }
 
-      - name: 10 收集产物
+      - name: 10 收集固件
         run: |
           ls -lh bin/targets/zte/zx279133/
           mkdir -p out
-          cp -v bin/targets/zte/zx279133/*sg350h* out/
+          cp -v bin/targets/zte/zx279133/* out/
+
+      - name: 10b 额外编插件包（不进固件，只产出可离线安装的包）
+        continue-on-error: true
+        run: |
+          mkdir -p out/pkgs
+          for p in package/fxfall/luci-app-prism package/fxfall/luci-app-flowproxy \
+                   package/network/services/dae package/network/services/mcfast \
+                   package/zte/luci-app-zte-iptv package/utils/luci-app-lxc \
+                   package/utils/luci-app-fwupdate package/utils/luci-theme-aerowrt; do
+            echo "==> $p"
+            make -j"$(nproc)" "$p/compile" V=s > /tmp/pkg.log 2>&1 \
+              || { echo "::warning::$p 编译失败，跳过"; tail -n 25 /tmp/pkg.log; }
+          done
+          find bin/packages -type f \( -name '*.apk' -o -name '*.ipk' \) -exec cp -v {} out/pkgs/ \;
+          ls -lh out/pkgs | head -60
 
       - name: 11 上传 artifact
         uses: actions/upload-artifact@v4
         with:
           name: SG350H-${{ github.run_number }}
-          path: out/*
+          path: out/**
           if-no-files-found: error
           retention-days: 15
           compression-level: 0
