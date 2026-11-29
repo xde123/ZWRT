@@ -57,7 +57,7 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: 7 生成 .config（只编 SG350H，只加中文语言包）
+      - name: 7 生成 .config（只编 SG350H，中文 + fullcone）
         run: |
           printf '%s\n' \
             'CONFIG_TARGET_zte=y' \
@@ -67,15 +67,19 @@ jobs:
             'CONFIG_PACKAGE_luci-i18n-base-zh-cn=y' \
             'CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y' \
             'CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y' \
+            'CONFIG_PACKAGE_kmod-nft-fullcone=y' \
             'CONFIG_CCACHE=y' > .config
           make defconfig
           grep -q '^CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y' .config \
             || { echo "::error::机型配置未生效"; exit 1; }
-          # 语言包写错名字会被 defconfig 静默丢掉，这里逐个核对
-          for p in luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn; do
+          # 包名写错会被 defconfig 静默丢掉，这里逐个核对
+          for p in luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn \
+                   kmod-nft-fullcone; do
             grep -q "^CONFIG_PACKAGE_${p}=y" .config \
-              || { echo "::error::语言包未生效：$p"; exit 1; }
+              || { echo "::error::包未生效：$p"; exit 1; }
           done
+          echo "--- fullcone 相关配置 ---"
+          grep -i fullcone .config || echo "（无 fullcone 条目，需检查）"
 
       - name: 8 下载源码包
         run: |
