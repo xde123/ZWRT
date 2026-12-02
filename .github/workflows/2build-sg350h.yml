@@ -35,13 +35,12 @@ jobs:
         run: |
           echo "=== 内核定义 ==="
           cat target/linux/generic/kernel-7.* 2>/dev/null | head -5 || echo "未找到"
-          echo "=== 机型检查 ==="
           MK=target/linux/zte/image/pon-onus.mk
           [ -f "$MK" ] || { echo "::error::找不到 $MK"; exit 1; }
           if grep -q "^define Device/${DEVICE}$" "$MK"; then
             echo "OK  机型存在：${DEVICE}"
           else
-            echo "::error::源码里没有 ${DEVICE}，作者可能改名。可用机型："
+            echo "::error::源码里没有 ${DEVICE}。可用机型："
             grep -oP 'define Device/\K\S+' "$MK" | sed 's/^/  - /'
             exit 1
           fi
@@ -104,10 +103,7 @@ jobs:
             'CONFIG_PACKAGE_kmod-nft-fullcone=y' \
             'CONFIG_PACKAGE_kmod-fs-exfat=y' \
             'CONFIG_PACKAGE_kmod-fs-vfat=y' \
-            'CONFIG_PACKAGE_kmod-fs-ext4=y' \
-            'CONFIG_PACKAGE_kmod-nls-base=y' \
             'CONFIG_PACKAGE_kmod-nls-cp437=y' \
-            'CONFIG_PACKAGE_kmod-nls-iso8859-1=y' \
             'CONFIG_PACKAGE_kmod-nls-utf8=y' \
             'CONFIG_PACKAGE_block-mount=y' \
             'CONFIG_PACKAGE_usbutils=y' > .config
@@ -134,11 +130,7 @@ jobs:
           echo "=== 3/4 fullcone ==="
           grep -i fullcone .config || { echo "::error::无 fullcone 条目"; exit 1; }
 
-          echo "=== 4/4 可选包（缺失只警告） ==="
-          for p in kmod-fs-ext4 usbutils; do
-            grep -qE "^CONFIG_PACKAGE_${p}=[ym]$" .config \
-              && echo "OK   $p" || echo "::warning::可选包未启用：$p"
-          done
+          echo "=== 4/4 额外包（缺失只警告） ==="
           while read -r p; do
             [ -z "$p" ] && continue
             grep -qE "^CONFIG_PACKAGE_${p}=[ym]$" .config \
@@ -162,9 +154,16 @@ jobs:
           mkdir -p out
           find bin/targets/zte/${SUBTARGET} -maxdepth 1 -type f -exec cp -v {} out/ \;
 
-          for f in squashfs-sysupgrade.bin initramfs-factory.bin manifest sha256sums; do
+          echo "=== 必需产物 ==="
+          for f in squashfs-sysupgrade.bin manifest sha256sums; do
             ls out/*"$f" >/dev/null 2>&1 || { echo "::error::缺少产物：$f"; exit 1; }
           done
+
+          echo "=== 可选产物（作者 12-02 起已取消 factory 包） ==="
+          for f in initramfs-factory.bin initramfs.itb rootfs.cpio.gz; do
+            ls out/*"$f" >/dev/null 2>&1 && echo "OK   $f" || echo "跳过 $f（未生成，符合预期）"
+          done
+
           IMG=$(ls out/*squashfs-sysupgrade.bin)
           SZ=$(stat -c%s "$IMG")
           echo "sysupgrade 体积：${SZ} 字节"
