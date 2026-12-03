@@ -276,6 +276,7 @@ struct zte_uci_cfg {
 	bool omci_ik_mode_set;
 	char vendor_id[8];
 	char equipment_id[24];
+	char onu_model[8];
 	char hw_ver[16];
 	char sw_ver_a[16];
 	char sw_ver_b[16];
@@ -468,6 +469,8 @@ struct zte_pond_ctx {
 	bool oam_ctc_supported;
 	uint8_t oam_ctc_version;
 	uint8_t oam_olt_mac[6];
+	uint8_t oam_peer_local[16];
+	bool oam_peer_local_valid;
 	uint16_t oam_local_rev;
 	bool oam_churning_valid;
 	uint8_t oam_churning_last_req_idx;

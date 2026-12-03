@@ -16,11 +16,13 @@
  *  - CTC Triple Churning (ExtOpcode 0x09): 9-byte key (10G-EPON Sym/Asym) or
  *    3-byte key (1G-EPON), programmed into HW MAC via ZTE_PON_IOC_SET_EPON_CHURNING
  *    before transmitting the New_Churning_Key reply;
- *  - CTC LOID Authentication (ExtOpcode 0x0a): Request(0x01) -> Response(0x02),
- *    Success(0x03, Len=0 or 1) -> ready, Failure(0x04) -> 60s HW silence;
- *  - CTC Extended Variable Get (0x01->0x02) & Set (0x03->0x04): ONU-SN, FW,
- *    ChipsetID, Capabilities-1/2/3, DDM, IEEE FEC (07/0139..013a), Port VLAN
- *    (c7/0021) with proper branch+leaf+width framing and 0x36/0x37 context echo.
+ *  - CTC LOID Authentication (ExtOpcode 0x05): Request(0x01) -> Response(0x02)
+ *    or NAK(0x02, type=0x02, desire=0x01), Success(0x03, Len=0 or 1) -> ready,
+ *    Failure(0x04) -> 60s HW silence;
+ *  - CTC Extended Variable Get (0x01->0x02) & Set (0x03->0x04): ONU-SN (38B
+ *    CTC 2.x / 54B CTC 3.0 with 16B Extended_Model), FW, ChipsetID,
+ *    Capabilities-1/2/3, DDM, IEEE FEC (07/0139..013a), Port VLAN (c7/0021)
+ *    with proper branch+leaf+width framing and 0x36/0x37 context echo.
  */
 #include "zte_pond.h"
 
@@ -106,6 +108,8 @@ void zte_oam_reset_state(struct zte_pond_ctx *ctx)
 	ctx->oam_ctc_supported = false;
 	ctx->oam_ctc_version = 0;
 	memset(ctx->oam_olt_mac, 0, sizeof(ctx->oam_olt_mac));
+	memset(ctx->oam_peer_local, 0, sizeof(ctx->oam_peer_local));
+	ctx->oam_peer_local_valid = false;
 	ctx->oam_local_rev = 4U;
 	ctx->oam_churning_valid = false;
 	ctx->oam_churning_last_req_idx = 0xffU;
@@ -260,7 +264,7 @@ static void oam_send_info_pdu(struct zte_pond_ctx *ctx, uint16_t flags,
 	body[off + 1] = 16U;
 	body[off + 2] = 0x01U; /* OAM Version 1 */
 	oam_put_be16(&body[off + 3], ctx->oam_local_rev);
-	body[off + 5] = ctx->oam_remote_stable ? 0x00U : 0x06U;
+	body[off + 5] = (flags & 0x0010U) ? 0x00U : 0x06U;
 	body[off + 6] = 0x14U; /* Passive + LinkEvents + VarRetrieval */
 	oam_put_be16(&body[off + 7], 1518U);
 	memcpy(&body[off + 9], ctx->cfg.ctc_oui, 3);
@@ -421,7 +425,7 @@ static void handle_ctc_auth(struct zte_pond_ctx *ctx,
 
 		memset(resp, 0, sizeof(resp));
 		memcpy(&resp[0], p, 3U);
-		resp[3] = 0x0aU;
+		resp[3] = 0x05U; /* CTC ONU Authentication */
 		if (req_type == 0x01U) {
 			resp[4] = 0x02U; /* Auth Response */
 			oam_put_be16(&resp[5], 37U);
@@ -434,11 +438,19 @@ static void handle_ctc_auth(struct zte_pond_ctx *ctx,
 					   "CTC LOID auth response sent (loid=%s)",
 					   ctx->cfg.loid[0] ? ctx->cfg.loid : "-");
 		} else {
-			/* Reject unsupported auth type, request LOID (0x01) */
-			resp[4] = 0x04U; /* Auth NAK */
-			oam_put_be16(&resp[5], 1U);
-			resp[7] = 0x01U;
-			(void)oam_send_frame(ctx, 0x0050U, 0xfeU, resp, 8U);
+			/*
+			 * Reject unsupported auth type via CTC 2.1/3.0 Auth
+			 * Response NAK (Auth_Code=0x02, Len=2, Type=0x02 NAK,
+			 * Desired_Auth_Type=0x01 LOID; matches OEM exoam_knl_v1).
+			 */
+			resp[4] = 0x02U; /* Auth Response */
+			oam_put_be16(&resp[5], 2U);
+			resp[7] = 0x02U; /* Auth_Type: NAK */
+			resp[8] = 0x01U; /* Desired_Auth_Type: LOID */
+			(void)oam_send_frame(ctx, 0x0050U, 0xfeU, resp, 9U);
+			zte_pond_log_event(ctx, "oam",
+					   "CTC auth NAK sent (req_type=0x%02x -> desire=0x01)",
+					   (unsigned int)req_type);
 		}
 	} else if (auth_code == 0x03U) {
 		/* CTC Auth Success (standard Length=0x0000 -> 7B, or 8B with 0x00) */
@@ -562,14 +574,27 @@ static void handle_ctc_get(struct zte_pond_ctx *ctx,
 		roff += 2U;
 
 		if (branch == 0xc7U && leaf == 0x0001U) {
-			/* ONU-SN (38 bytes) */
-			resp[roff++] = 38U;
+			/*
+			 * ONU-SN: 38 bytes (CTC 2.0/2.1) or 54 bytes (CTC 3.0,
+			 * adding 16-byte Extended_Model; matches OEM exoam_knl_v1).
+			 * 4-byte short ONU_Model prefers explicit pon.main.onu_model
+			 * and falls back to the first 4 bytes of equipment_id.
+			 */
+			const char *short_model = ctx->cfg.onu_model[0] ?
+						  ctx->cfg.onu_model :
+						  ctx->cfg.equipment_id;
+			uint8_t sn_len = (ctx->oam_ctc_version >= 0x30U) ? 54U : 38U;
+
+			resp[roff++] = sn_len;
 			pad_fixed_ascii(&resp[roff], 4U, ctx->cfg.vendor_id);
-			pad_fixed_ascii(&resp[roff + 4], 4U, ctx->cfg.equipment_id);
+			pad_fixed_ascii(&resp[roff + 4], 4U, short_model);
 			memcpy(&resp[roff + 8], ctx->local_mac, 6U);
 			pad_fixed_ascii(&resp[roff + 14], 8U, ctx->cfg.hw_ver);
 			pad_fixed_ascii(&resp[roff + 22], 16U, ctx->cfg.sw_ver_a);
-			roff += 38U;
+			if (sn_len == 54U)
+				pad_fixed_ascii(&resp[roff + 38], 16U,
+						ctx->cfg.equipment_id);
+			roff += sn_len;
 		} else if (branch == 0xc7U && leaf == 0x0002U) {
 			/* FirmwareVersion (16 bytes) */
 			resp[roff++] = 16U;
@@ -785,7 +810,7 @@ static void handle_ctc_ext_oam(struct zte_pond_ctx *ctx,
 	case 0x09U:
 		handle_ctc_churning(ctx, p, len);
 		break;
-	case 0x0aU:
+	case 0x05U:
 		handle_ctc_auth(ctx, p, len);
 		break;
 	case 0x01U:
@@ -841,9 +866,23 @@ void zte_oam_process_frame(struct zte_pond_ctx *ctx, const uint8_t *buf, size_t 
 			return;
 
 		ctx->oam_remote_seen = true;
+		memcpy(ctx->oam_peer_local, peer_local, 16U);
+		ctx->oam_peer_local_valid = true;
 
-		/* Step 1-2: OLT still in Local Evaluating (Flags BIT(4)=0) */
+		/*
+		 * Step 1-2: OLT in Local Evaluating (Flags BIT(4)=0, e.g. 0x0008).
+		 * Per IEEE 802.3ah Clause 57.3.2.1 (Passive OAM) & OEM oamkernel.ko:
+		 *  - Mirror OLT Local Evaluating (BIT(3)) into Remote Evaluating (BIT(5));
+		 *  - Since peer_local was received and local_satisfied=TRUE, advertise
+		 *    Local Stable (BIT(4)) + Remote Evaluating (BIT(5)) = 0x0030 with
+		 *    State=0x00 (FWD) and echoed Remote Info TLV.
+		 * Replying 0x0008 (Remote Evaluating=0, Local Stable=0) traps the OLT in
+		 * SEND_LOCAL_REMOTE until its ~10s discovery timeout forces MPCP deregister.
+		 */
 		if (!(rx_flags & 0x0010U)) {
+			uint16_t tx_flags = 0x0010U |
+					    ((rx_flags & 0x0008U) ? 0x0020U : 0U);
+
 			if (ctx->oam_remote_stable || ctx->oam_discovery_complete) {
 				ctx->oam_remote_stable = false;
 				ctx->oam_discovery_complete = false;
@@ -853,8 +892,14 @@ void zte_oam_process_frame(struct zte_pond_ctx *ctx, const uint8_t *buf, size_t 
 				snprintf(ctx->backend_state,
 					 sizeof(ctx->backend_state),
 					 "oam_discovery");
+				zte_pond_log_event_prio(
+					ctx, LOG_NOTICE, "oam",
+					"OLT restarted OAM discovery (rx_flags=0x%04x), replying 0x%04x",
+					(unsigned int)rx_flags,
+					(unsigned int)tx_flags);
 			}
-			oam_send_info_pdu(ctx, 0x0008U, peer_local, 0, 0);
+			oam_send_info_pdu(ctx, tx_flags, peer_local, 0, 0);
+			ctx->next_oam_keepalive_ms = zte_mono_ms() + 1000ULL;
 			return;
 		}
 
@@ -959,7 +1004,9 @@ void zte_oam_periodic(struct zte_pond_ctx *ctx, uint64_t now_ms)
 	if (!ctx || !ctx->channel_available || !ctx->oam_discovery_complete)
 		return;
 	if (ctx->next_oam_keepalive_ms && now_ms >= ctx->next_oam_keepalive_ms + 1500ULL) {
-		oam_send_info_pdu(ctx, 0x0050U, NULL, 0, 0);
+		oam_send_info_pdu(ctx, 0x0050U,
+				  ctx->oam_peer_local_valid ? ctx->oam_peer_local : NULL,
+				  0, 0);
 		ctx->next_oam_keepalive_ms = now_ms + 1000ULL;
 	}
 }
