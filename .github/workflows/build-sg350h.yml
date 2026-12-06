@@ -2,8 +2,6 @@ name: build-sg350h-1c5bb77-cn-nat1-usb
 
 on:
   workflow_dispatch:
-  push:
-    paths: ['.github/workflows/build-sg350h.yml']
 
 concurrency:
   group: sg350h-build
@@ -142,7 +140,7 @@ EOF
             grep -q "^CONFIG_PACKAGE_${p}=y" .config && echo "✅ $p" || echo "⚠️ $p 未选中"
           done
           echo "=== initramfs 是否启用 ==="
-          grep -E '^CONFIG_TARGET_ROOTFS_INITRAMFS=' .config || echo "::error::initramfs 未启用"; 
+          grep -E '^CONFIG_TARGET_ROOTFS_INITRAMFS=' .config || echo "::error::initramfs 未启用"
 
       - name: 8. 下载源码包
         working-directory: openwrt
@@ -183,4 +181,3 @@ EOF
           path: out/*
           retention-days: 15
           if-no-files-found: error
-
