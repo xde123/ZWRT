@@ -33,11 +33,11 @@ jobs:
           # 428 必须是带 WiFi 门控的版本（无 WiFi 机型零寄存器操作）
           grep -q 'ppu_wifi_d15_loaded' "$P/428-net-zx279133-wifi-woe-offload.patch" \
             || { echo "428 门控不存在，版本不对"; exit 1; }
-          # 230 必须是带 cold-boot 修复的版本（#104）
-          grep -q 'usb_close\|cold\|USB-TOP\|usb_top' "$P/230-usb-xhci-zx279133.patch" \
+          # 230 必须是含 cold-boot 上电的 #104 修复版
+          grep -q 'usb_top\|USB-TOP' "$P/230-usb-xhci-zx279133.patch" \
             || { echo "230 不含 cold-boot 修复，版本不对"; exit 1; }
           echo "428 门控出现: $(grep -c ppu_wifi_d15_loaded "$P/428-net-zx279133-wifi-woe-offload.patch") 次"
-          echo "230 cold 相关: $(grep -c 'usb_top\|USB-TOP' "$P/230-usb-xhci-zx279133.patch") 次"
+          echo "230 usb_top 出现: $(grep -c 'usb_top\|USB-TOP' "$P/230-usb-xhci-zx279133.patch") 次"
 
       - name: 安装依赖
         run: |
@@ -84,7 +84,6 @@ jobs:
           CONFIG_PACKAGE_dnsmasq-full=y
           CONFIG_PACKAGE_dnsmasq_full_nftset=y
           CONFIG_PACKAGE_dnsmasq_full_dhcpv6=y
-          CONFIG_PACKAGE_dnsmasq_full_dnssec=y
 
           # PON / SQM
           CONFIG_PACKAGE_luci-app-zte-pon=y
@@ -94,7 +93,7 @@ jobs:
           CONFIG_PACKAGE_sqm-npu-policy=y
           CONFIG_PACKAGE_zte-core=y
 
-          # USB：存储 + 文件系统
+          # USB 存储与文件系统
           CONFIG_PACKAGE_kmod-usb-storage=y
           CONFIG_PACKAGE_kmod-usb-storage-uas=y
           CONFIG_PACKAGE_kmod-fs-ext4=y
@@ -114,30 +113,48 @@ jobs:
           sed -i 's/^ *//' .config
           make defconfig
 
-      - name: 补充 USB 主机驱动（仅在模块化时）
+      - name: 补齐 USB 主机驱动（内置则跳过）
         working-directory: openwrt
         run: |
-          echo "=== 当前 xHCI 形态 ==="
-          grep -E '^CONFIG_USB_XHCI_HCD=' .config || echo "未设置（由 kmod 依赖决定）"
-          if grep -q '^CONFIG_USB_XHCI_HCD=m' .config; then
-            echo "模块化，追加 kmod-usb3 / kmod-usb2"
-            echo "CONFIG_PACKAGE_kmod-usb3=y"  >> .config
-            echo "CONFIG_PACKAGE_kmod-usb2=y"  >> .config
-            make defconfig
-          fi
+          KCFG=target/linux/zte/zx279133/config-7.3
+          echo "=== 目标内核配置中的 USB 主机 ==="
+          grep -E '^CONFIG_USB_(XHCI_HCD|XHCI_PLATFORM|EHCI_HCD|STORAGE)' $KCFG || echo "（无相关符号）"
+          X=$(grep -E '^CONFIG_USB_XHCI_HCD=' $KCFG | cut -d= -f2)
+          echo "xHCI 形态: ${X:-未定义}"
+          case "$X" in
+            "")
+              echo ">>> 符号不存在，改由 kmod-usb3 提供"
+              echo "CONFIG_PACKAGE_kmod-usb3=y" >> .config
+              echo "CONFIG_PACKAGE_kmod-usb2=y" >> .config
+              make defconfig ;;
+            m)
+              echo ">>> 模块化，追加 kmod-usb3 / kmod-usb2"
+              echo "CONFIG_PACKAGE_kmod-usb3=y" >> .config
+              echo "CONFIG_PACKAGE_kmod-usb2=y" >> .config
+              make defconfig ;;
+            *)
+              echo ">>> 内核内置 (=y)，无需补包" ;;
+          esac
 
       - name: 复查 USB 确实存在
         working-directory: openwrt
         run: |
-          echo "=== 内核符号 ==="
-          grep -E '^CONFIG_USB_(XHCI_HCD|EHCI_HCD|STORAGE)=' .config || true
-          echo "=== 相关软件包 ==="
-          grep -E 'PACKAGE_(kmod-usb|kmod-fs-|dnsmasq|kmod-nft-fullcone)' .config | grep '=y' || true
-          if ! grep -qE '^CONFIG_USB_XHCI_HCD=[ym]' .config && \
-             ! grep -q '^CONFIG_PACKAGE_kmod-usb3=y' .config; then
-            echo "::error::xHCI 完全缺失，USB 不可用，终止"
-            exit 1
+          KCFG=target/linux/zte/zx279133/config-7.3
+          echo "=== 内核配置 ==="
+          grep -E '^CONFIG_USB_(XHCI_HCD|XHCI_PLATFORM|EHCI_HCD|STORAGE)' $KCFG || echo "（无相关符号）"
+          echo "=== .config 中的 USB 包 ==="
+          grep -E 'PACKAGE_(kmod-usb3|kmod-usb-core|kmod-usb-storage|kmod-usb-storage-uas|kmod-fs-ext4)' .config || true
+          if grep -qE '^CONFIG_USB_XHCI_HCD=[ym]' $KCFG; then
+            echo "✅ USB 由内核提供"
+          elif grep -q '^CONFIG_PACKAGE_kmod-usb3=y' .config; then
+            echo "✅ USB 由 kmod-usb3 提供"
+          else
+            echo "::error::xHCI 确实缺失，终止"; exit 1
           fi
+          echo "=== 关键包确认 ==="
+          for p in kmod-nft-fullcone dnsmasq-full kmod-usb-storage luci-app-zte-pon luci-app-zte-sqm; do
+            grep -q "^CONFIG_PACKAGE_${p}=y" .config && echo "✅ $p" || echo "⚠️ $p 未选中"
+          done
 
       - name: 下载源码包
         working-directory: openwrt
@@ -152,11 +169,10 @@ jobs:
           mkdir -p out
           find openwrt/bin/targets/zte/zx279133 -maxdepth 1 -type f \
             $ -name '*sysupgrade*' -o -name '*initramfs*' -o -name 'sha256sums' $ -exec cp {} out/ \;
-          cd out && sha256sum * | tee SHA256SUMS.txt
+          cd out && sha256sum * | tee SHA256SUMS.txt && ls -lh
 
       - uses: actions/upload-artifact@v4
         with:
           name: sg350h-1c5bb77-cn-nat1-usb
           path: out/*
           retention-days: 15
-
