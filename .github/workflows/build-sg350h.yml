@@ -29,16 +29,13 @@ jobs:
         run: |
           set -e
           P=target/linux/zte/patches-7.3
-          for f in 230-usb-xhci-zx279133.patch 420-net-zx279133-pon.patch \
-                   428-net-zx279133-wifi-woe-offload.patch; do
+          for f in 230-usb-xhci-zx279133.patch 420-net-zx279133-pon.patch 428-net-zx279133-wifi-woe-offload.patch; do
             test -f "$P/$f" || { echo "::error::缺失 $f"; exit 1; }
           done
-          grep -q 'ppu_wifi_d15_loaded' "$P/428-net-zx279133-wifi-woe-offload.patch" \
-            || { echo "::error::428 门控不存在，版本不对"; exit 1; }
-          grep -q 'usb_top\|USB-TOP' "$P/230-usb-xhci-zx279133.patch" \
-            || { echo "::error::230 不含 cold-boot 修复，版本不对"; exit 1; }
+          grep -q 'ppu_wifi_d15_loaded' "$P/428-net-zx279133-wifi-woe-offload.patch" || { echo "::error::428 门控不存在"; exit 1; }
+          grep -q 'usb_top' "$P/230-usb-xhci-zx279133.patch" || { echo "::error::230 不含 cold-boot 修复"; exit 1; }
           echo "428 门控出现: $(grep -c ppu_wifi_d15_loaded "$P/428-net-zx279133-wifi-woe-offload.patch") 次"
-          echo "230 usb_top 出现: $(grep -c 'usb_top\|USB-TOP' "$P/230-usb-xhci-zx279133.patch") 次"
+          echo "230 usb_top 出现: $(grep -c usb_top "$P/230-usb-xhci-zx279133.patch") 次"
 
       - name: 3. 安装依赖
         run: |
@@ -62,44 +59,47 @@ jobs:
         working-directory: openwrt
         run: |
           cat > .config <<'EOF'
-CONFIG_TARGET_zte=y
-CONFIG_TARGET_zte_zx279133=y
-CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y
-CONFIG_TARGET_MULTI_PROFILE=n
-CONFIG_TARGET_ROOTFS_SQUASHFS=y
-CONFIG_TARGET_ROOTFS_UBI=y
-CONFIG_TARGET_ROOTFS_INITRAMFS=y
-CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
-CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
-CONFIG_PACKAGE_luci-i18n-opkg-zh-cn=y
-CONFIG_PACKAGE_kmod-nft-fullcone=y
-CONFIG_PACKAGE_luci-app-firewall=y
-CONFIG_PACKAGE_dnsmasq-full=y
-CONFIG_PACKAGE_dnsmasq_full_nftset=y
-CONFIG_PACKAGE_dnsmasq_full_dhcpv6=y
-CONFIG_PACKAGE_luci-app-zte-pon=y
-CONFIG_PACKAGE_zte-pon-tools=y
-CONFIG_PACKAGE_luci-app-zte-sqm=y
-CONFIG_PACKAGE_npu-qos=y
-CONFIG_PACKAGE_sqm-npu-policy=y
-CONFIG_PACKAGE_zte-core=y
-CONFIG_PACKAGE_kmod-usb-storage=y
-CONFIG_PACKAGE_kmod-usb-storage-uas=y
-CONFIG_PACKAGE_kmod-fs-ext4=y
-CONFIG_PACKAGE_kmod-fs-vfat=y
-CONFIG_PACKAGE_kmod-fs-ntfs3=y
-CONFIG_PACKAGE_kmod-nls-cp437=y
-CONFIG_PACKAGE_kmod-nls-utf8=y
-CONFIG_PACKAGE_block-mount=y
-CONFIG_PACKAGE_usbutils=y
-CONFIG_PACKAGE_htop=y
-CONFIG_PACKAGE_curl=y
-CONFIG_PACKAGE_nano=y
-CONFIG_PACKAGE_tcpdump=y
-EOF
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_star_sg350h=y
+          CONFIG_TARGET_MULTI_PROFILE=n
+          CONFIG_TARGET_ROOTFS_SQUASHFS=y
+          CONFIG_TARGET_ROOTFS_UBI=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-opkg-zh-cn=y
+          CONFIG_PACKAGE_kmod-nft-fullcone=y
+          CONFIG_PACKAGE_luci-app-firewall=y
+          CONFIG_PACKAGE_dnsmasq-full=y
+          CONFIG_PACKAGE_dnsmasq_full_nftset=y
+          CONFIG_PACKAGE_dnsmasq_full_dhcpv6=y
+          CONFIG_PACKAGE_luci-app-zte-pon=y
+          CONFIG_PACKAGE_zte-pon-tools=y
+          CONFIG_PACKAGE_luci-app-zte-sqm=y
+          CONFIG_PACKAGE_npu-qos=y
+          CONFIG_PACKAGE_sqm-npu-policy=y
+          CONFIG_PACKAGE_zte-core=y
+          CONFIG_PACKAGE_kmod-usb-storage=y
+          CONFIG_PACKAGE_kmod-usb-storage-uas=y
+          CONFIG_PACKAGE_kmod-fs-ext4=y
+          CONFIG_PACKAGE_kmod-fs-vfat=y
+          CONFIG_PACKAGE_kmod-fs-ntfs3=y
+          CONFIG_PACKAGE_kmod-nls-cp437=y
+          CONFIG_PACKAGE_kmod-nls-utf8=y
+          CONFIG_PACKAGE_block-mount=y
+          CONFIG_PACKAGE_usbutils=y
+          CONFIG_PACKAGE_htop=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_nano=y
+          CONFIG_PACKAGE_tcpdump=y
+          EOF
+          sed -i 's/^[[:space:]]*//' .config
+          echo "=== .config 前 5 行 ==="
+          head -5 .config
           make defconfig
 
-      - name: 6. 补齐 USB 主机驱动（内置则跳过）
+      - name: 6. 补齐 USB 主机驱动
         working-directory: openwrt
         run: |
           KCFG=target/linux/zte/zx279133/config-7.3
@@ -107,20 +107,14 @@ EOF
           grep -E '^CONFIG_USB_(XHCI_HCD|XHCI_PLATFORM|EHCI_HCD|STORAGE)' $KCFG || echo "（无相关符号）"
           X=$(grep -E '^CONFIG_USB_XHCI_HCD=' $KCFG | cut -d= -f2)
           echo "xHCI 形态: ${X:-未定义}"
-          case "$X" in
-            "")
-              echo ">>> 符号不存在，改由 kmod-usb3 提供"
-              echo "CONFIG_PACKAGE_kmod-usb3=y" >> .config
-              echo "CONFIG_PACKAGE_kmod-usb2=y" >> .config
-              make defconfig ;;
-            m)
-              echo ">>> 模块化，追加 kmod-usb3 / kmod-usb2"
-              echo "CONFIG_PACKAGE_kmod-usb3=y" >> .config
-              echo "CONFIG_PACKAGE_kmod-usb2=y" >> .config
-              make defconfig ;;
-            *)
-              echo ">>> 内核内置 (=y)，无需补包" ;;
-          esac
+          if [ -z "$X" ] || [ "$X" = "m" ]; then
+            echo ">>> 追加 kmod-usb3 / kmod-usb2"
+            echo "CONFIG_PACKAGE_kmod-usb3=y" >> .config
+            echo "CONFIG_PACKAGE_kmod-usb2=y" >> .config
+            make defconfig
+          else
+            echo ">>> 内核内置，无需补包"
+          fi
 
       - name: 7. 复查 USB 与关键包
         working-directory: openwrt
@@ -129,15 +123,16 @@ EOF
           echo "=== 内核配置 ==="
           grep -E '^CONFIG_USB_(XHCI_HCD|XHCI_PLATFORM|EHCI_HCD|STORAGE)' $KCFG || echo "（无相关符号）"
           if grep -qE '^CONFIG_USB_XHCI_HCD=[ym]' $KCFG; then
-            echo "✅ USB 由内核提供"
+            echo "OK: USB 由内核提供"
           elif grep -q '^CONFIG_PACKAGE_kmod-usb3=y' .config; then
-            echo "✅ USB 由 kmod-usb3 提供"
+            echo "OK: USB 由 kmod-usb3 提供"
           else
-            echo "::error::xHCI 确实缺失，终止"; exit 1
+            echo "::error::xHCI 确实缺失，终止"
+            exit 1
           fi
           echo "=== 关键包确认 ==="
           for p in kmod-nft-fullcone dnsmasq-full kmod-usb-storage luci-app-zte-pon luci-app-zte-sqm; do
-            grep -q "^CONFIG_PACKAGE_${p}=y" .config && echo "✅ $p" || echo "⚠️ $p 未选中"
+            grep -q "^CONFIG_PACKAGE_${p}=y" .config && echo "OK: $p" || echo "WARN: $p 未选中"
           done
           echo "=== initramfs 是否启用 ==="
           grep -E '^CONFIG_TARGET_ROOTFS_INITRAMFS=' .config || echo "::error::initramfs 未启用"
@@ -155,23 +150,21 @@ EOF
           set -e
           D=openwrt/bin/targets/zte/zx279133
           echo "=== 产物目录 ==="
-          ls -lh "$D" || { echo "::error::产物目录不存在，编译可能未产出"; exit 1; }
-
+          ls -lh "$D" || { echo "::error::产物目录不存在"; exit 1; }
           mkdir -p out
           shopt -s nullglob
           files=("$D"/*sysupgrade* "$D"/*initramfs* "$D"/sha256sums)
           if [ ${#files[@]} -eq 0 ]; then
-            echo "::error::未匹配到任何产物文件"; exit 1
+            echo "::error::未匹配到任何产物文件"
+            exit 1
           fi
           echo "=== 匹配到的文件 ==="
           printf '%s\n' "${files[@]}"
           cp -v "${files[@]}" out/
-
           cd out
           sha256sum * > SHA256SUMS.txt
           echo "=== 校验和 ==="
           cat SHA256SUMS.txt
-          echo "=== 最终文件 ==="
           ls -lh
 
       - name: 11. 上传 artifact
